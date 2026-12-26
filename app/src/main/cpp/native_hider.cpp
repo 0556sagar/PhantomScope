@@ -285,3 +285,32 @@ static void hookSym(const char* sym, void* newFunc, void** origFunc) {
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_io_github_phantomscope_xposed_native_NativeBridge_initHooks(JNIEnv*, jobject) {
+    if (g_hooksInstalled.exchange(true)) {
+        return JNI_TRUE;
+    }
+
+    int status = shadowhook_init(SHADOWHOOK_MODE_UNIQUE, false);
+    if (status != 0) {
+        LOGI("ShadowHook init failed: %d", status);
+        g_hooksInstalled.store(false);
+        return JNI_FALSE;
+    }
+
+    hookSym("access", (void*)hook_access, (void**)&orig_access);
+    hookSym("faccessat", (void*)hook_faccessat, (void**)&orig_faccessat);
+    hookSym("stat", (void*)hook_stat, (void**)&orig_stat);
+    hookSym("fstatat", (void*)hook_fstatat, (void**)&orig_fstatat);
+    hookSym("stat64", (void*)hook_stat64, (void**)&orig_stat64);
+    hookSym("fstatat64", (void*)hook_fstatat64, (void**)&orig_fstatat64);
+    hookSym("lstat", (void*)hook_lstat, (void**)&orig_lstat);
+    hookSym("lstat64", (void*)hook_lstat64, (void**)&orig_lstat64);
+    hookSym("statx", (void*)hook_statx, (void**)&orig_statx);
+    hookSym("open", (void*)hook_open, (void**)&orig_open);
+    hookSym("openat", (void*)hook_openat, (void**)&orig_openat);
+    hookSym("fopen", (void*)hook_fopen, (void**)&orig_fopen);
+    hookSym("opendir", (void*)hook_opendir, (void**)&orig_opendir);
+    hookSym("readdir", (void*)hook_readdir, (void**)&orig_readdir);
+    hookSym("readdir64", (void*)hook_readdir64, (void**)&orig_readdir64);
+
+    return JNI_TRUE;
+}
