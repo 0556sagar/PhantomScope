@@ -16,29 +16,20 @@ data class PhantomConfig(
     val moduleEnabled: Boolean = true,
     val nativeHooksEnabled: Boolean = true,
     val hideProcMounts: Boolean = true,
+    val hideBuildTags: Boolean = true,
     val globalHiddenPackages: Set<String> = emptySet(),
     val globalHiddenPaths: Set<String> = emptySet(),
     val targetProfiles: Map<String, TargetAppProfile> = emptyMap()
 ) {
     fun resolveHiddenPackages(targetPkg: String): Set<String> {
         val profile = targetProfiles[targetPkg]
-        val base = if (profile == null || profile.inheritGlobalRules) {
-            globalHiddenPackages
-        } else {
-            emptySet()
-        }
-        return (base + (profile?.customHiddenPackages ?: emptySet()))
-            .filter { it != targetPkg }
-            .toSet()
+        val base = if (profile == null || profile.inheritGlobalRules) globalHiddenPackages else emptySet()
+        return (base + (profile?.customHiddenPackages ?: emptySet())).filter { it != targetPkg }.toSet()
     }
 
     fun resolveHiddenPaths(targetPkg: String): Set<String> {
         val profile = targetProfiles[targetPkg]
-        val base = if (profile == null || profile.inheritGlobalRules) {
-            globalHiddenPaths
-        } else {
-            emptySet()
-        }
+        val base = if (profile == null || profile.inheritGlobalRules) globalHiddenPaths else emptySet()
         return base + (profile?.customHiddenPaths ?: emptySet())
     }
 }
@@ -61,18 +52,15 @@ object Presets {
         "com.termux",
         "rikka.shizuku"
     )
-
     val COMMON_ROOT_FOLDERS = setOf(
         "/storage/emulated/0/TWRP",
         "/storage/emulated/0/Fox",
         "/storage/emulated/0/Magisk",
         "/data/adb"
     )
-
-    val INSTALLER_ARCHIVES = setOf(
-        "*.apk",
-        "*.apks",
-        "*.xapk",
-        "*.zip"
+    val INSTALLER_ARCHIVES = setOf("*.apk", "*.apks", "*.xapk", "*.zip")
+    val SU_BINARIES = setOf(
+        "/system/bin/su", "/system/xbin/su", "/sbin/su",
+        "/system/bin/.ext/su", "/data/local/su", "/data/local/bin/su"
     )
 }

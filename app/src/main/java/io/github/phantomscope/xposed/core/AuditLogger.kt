@@ -15,28 +15,21 @@ object AuditLogger {
     fun getLogFile(context: Context): File = File(context.filesDir, LOG_FILE_NAME)
 
     fun appendLocal(context: Context, entry: AuditEntry) {
-        runCatching {
-            val file = getLogFile(context)
-            file.appendText(json.encodeToString(entry) + "\n")
-        }
+        runCatching { getLogFile(context).appendText(json.encodeToString(entry) + "\n") }
     }
 
     fun readLogs(context: Context): List<AuditEntry> {
         return runCatching {
             val file = getLogFile(context)
             if (!file.exists()) return emptyList()
-            file.readLines()
-                .filter { it.isNotBlank() }
-                .mapNotNull { line -> runCatching { json.decodeFromString<AuditEntry>(line) }.getOrNull() }
+            file.readLines().filter { it.isNotBlank() }
+                .mapNotNull { runCatching { json.decodeFromString<AuditEntry>(it) }.getOrNull() }
                 .reversed()
         }.getOrDefault(emptyList())
     }
 
     fun clearLogs(context: Context) {
-        runCatching {
-            val file = getLogFile(context)
-            if (file.exists()) file.writeText("")
-        }
+        runCatching { val f = getLogFile(context); if (f.exists()) f.writeText("") }
     }
 
     fun reportFromHook(context: Context?, targetPkg: String, vector: String, blockedItem: String) {
