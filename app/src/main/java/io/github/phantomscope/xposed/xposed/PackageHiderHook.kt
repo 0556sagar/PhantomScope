@@ -15,162 +15,105 @@ import io.github.phantomscope.xposed.core.AuditLogger
 object PackageHiderHook {
     private val inHook = ThreadLocal.withInitial { false }
 
-    fun install(
-        classLoader: ClassLoader,
-        targetPkg: String,
-        hiddenPackages: Set<String>,
-        contextProvider: () -> Context?
-    ) {
-        val apmClass = runCatching {
-            XposedHelpers.findClass("android.app.ApplicationPackageManager", classLoader)
-        }.getOrNull() ?: return
+    fun install(cl: ClassLoader, targetPkg: String, hidden: Set<String>, ctx: () -> Context?) {
+        val apm = runCatching { XposedHelpers.findClass("android.app.ApplicationPackageManager", cl) }.getOrNull() ?: return
 
-        val singleQueryMethods = listOf(
-            "getPackageInfo",
-            "getApplicationInfo",
-            "getPackageGids",
-            "getPackageUid",
-            "getInstallerPackageName",
-            "getInstallSourceInfo"
-        )
-
-        for (methodName in singleQueryMethods) {
+        for (m in listOf("getPackageInfo", "getApplicationInfo", "getPackageGids", "getPackageUid", "getInstallerPackageName", "getInstallSourceInfo")) {
             runCatching {
-                XposedBridge.hookAllMethods(apmClass, methodName, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
+                XposedBridge.hookAllMethods(apm, m, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(p: MethodHookParam) {
                         if (inHook.get() == true) return
-                        val queriedPkg = param.args.getOrNull(0) as? String ?: return
-                        if (queriedPkg != targetPkg && queriedPkg in hiddenPackages) {
-                            AuditLogger.reportFromHook(contextProvider(), targetPkg, "PM.$methodName", queriedPkg)
-                            param.throwable = PackageManager.NameNotFoundException(queriedPkg)
+                        val q = p.args.getOrNull(0) as? String ?: return
+                        if (q != targetPkg && q in hidden) {
+                            AuditLogger.reportFromHook(ctx(), targetPkg, "PM.$m", q)
+                            p.throwable = PackageManager.NameNotFoundException(q)
                         }
                     }
                 })
             }
         }
-
-        val nullIntentMethods = listOf("getLaunchIntentForPackage", "getLeanbackLaunchIntentForPackage")
-        for (methodName in nullIntentMethods) {
+        for (m in listOf("getLaunchIntentForPackage", "getLeanbackLaunchIntentForPackage")) {
             runCatching {
-                XposedBridge.hookAllMethods(apmClass, methodName, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val queriedPkg = param.args.getOrNull(0) as? String ?: return
-                        if (queriedPkg != targetPkg && queriedPkg in hiddenPackages) {
-                            param.result = null
-                        }
+                XposedBridge.hookAllMethods(apm, m, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(p: MethodHookParam) {
+                        val q = p.args.getOrNull(0) as? String ?: return
+                        if (q != targetPkg && q in hidden) p.result = null
                     }
                 })
             }
         }
-
-        val listMethods = listOf(
-            "getInstalledPackages",
-            "getInstalledApplications",
-            "getInstalledPackagesAsUser",
-            "getInstalledApplicationsAsUser",
-            "getPreferredPackages"
-        )
-        for (methodName in listMethods) {
+        for (m in listOf("getInstalledPackages", "getInstalledApplications", "getInstalledPackagesAsUser", "getInstalledApplicationsAsUser", "getPreferredPackages")) {
             runCatching {
-                XposedBridge.hookAllMethods(apmClass, methodName, object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
+                XposedBridge.hookAllMethods(apm, m, object : XC_MethodHook() {
+                    override fun afterHookedMethod(p: MethodHookParam) {
                         if (inHook.get() == true) return
-                        val list = param.result as? MutableList<*> ?: return
+                        val list = p.result as? MutableList<*> ?: return
                         inHook.set(true)
                         try {
-                            val filtered = list.filter { item ->
-                                when (item) {
-                                    is PackageInfo -> item.packageName !in hiddenPackages
-                                    is ApplicationInfo -> item.packageName !in hiddenPackages
+                            p.result = list.filter {
+                                when (it) {
+                                    is PackageInfo -> it.packageName !in hidden
+                                    is ApplicationInfo -> it.packageName !in hidden
                                     else -> true
                                 }
-                            }
-                            param.result = filtered.toMutableList()
-                        } finally {
-                            inHook.set(false)
-                        }
+                            }.toMutableList()
+                        } finally { inHook.set(false) }
                     }
                 })
             }
         }
-
-        val intentQueryMethods = listOf(
-            "queryIntentActivities",
-            "queryIntentServices",
-            "queryIntentBroadcastReceivers",
-            "queryIntentContentProviders"
-        )
-        for (methodName in intentQueryMethods) {
+        for (m in listOf("queryIntentActivities", "queryIntentServices", "queryIntentBroadcastReceivers", "queryIntentContentProviders")) {
             runCatching {
-                XposedBridge.hookAllMethods(apmClass, methodName, object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        val list = param.result as? List<*> ?: return
-                        val filtered = list.filter { item ->
-                            if (item is ResolveInfo) {
-                                val pkg = item.activityInfo?.packageName
-                                    ?: item.serviceInfo?.packageName
-                                    ?: item.providerInfo?.packageName
-                                pkg == null || pkg !in hiddenPackages
+                XposedBridge.hookAllMethods(apm, m, object : XC_MethodHook() {
+                    override fun afterHookedMethod(p: MethodHookParam) {
+                        val list = p.result as? List<*> ?: return
+                        p.result = list.filter {
+                            if (it is ResolveInfo) {
+                                val pkg = it.activityInfo?.packageName ?: it.serviceInfo?.packageName ?: it.providerInfo?.packageName
+                                pkg == null || pkg !in hidden
                             } else true
-                        }
-                        param.result = filtered.toMutableList()
+                        }.toMutableList()
                     }
                 })
             }
         }
-
         runCatching {
-            XposedBridge.hookAllMethods(apmClass, "getPackagesForUid", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    @Suppress("UNCHECKED_CAST")
-                    val pkgs = param.result as? Array<String> ?: return
-                    val filtered = pkgs.filter { it !in hiddenPackages }.toTypedArray()
-                    param.result = if (filtered.isEmpty()) null else filtered
+            XposedBridge.hookAllMethods(apm, "getPackagesForUid", object : XC_MethodHook() {
+                override fun afterHookedMethod(p: MethodHookParam) {
+                    @Suppress("UNCHECKED_CAST") val arr = p.result as? Array<String> ?: return
+                    val f = arr.filter { it !in hidden }.toTypedArray()
+                    p.result = if (f.isEmpty()) null else f
                 }
             })
         }
-
         runCatching {
-            XposedBridge.hookAllMethods(apmClass, "getNameForUid", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    val name = param.result as? String ?: return
-                    if (name in hiddenPackages) param.result = null
+            XposedBridge.hookAllMethods(apm, "getNameForUid", object : XC_MethodHook() {
+                override fun afterHookedMethod(p: MethodHookParam) {
+                    val n = p.result as? String ?: return
+                    if (n in hidden) p.result = null
                 }
             })
         }
-
         runCatching {
-            val launcherApps = XposedHelpers.findClass("android.content.pm.LauncherApps", classLoader)
-            XposedBridge.hookAllMethods(launcherApps, "getActivityList", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    val list = param.result as? List<*> ?: return
-                    val filtered = list.filter { item ->
-                        if (item is LauncherActivityInfo) {
-                            item.applicationInfo.packageName !in hiddenPackages
+            val la = XposedHelpers.findClass("android.content.pm.LauncherApps", cl)
+            XposedBridge.hookAllMethods(la, "getActivityList", object : XC_MethodHook() {
+                override fun afterHookedMethod(p: MethodHookParam) {
+                    val list = p.result as? List<*> ?: return
+                    p.result = list.filter { if (it is LauncherActivityInfo) it.applicationInfo.packageName !in hidden else true }.toMutableList()
+                }
+            })
+        }
+        runCatching {
+            XposedBridge.hookAllMethods(ActivityManager::class.java, "getRunningAppProcesses", object : XC_MethodHook() {
+                override fun afterHookedMethod(p: MethodHookParam) {
+                    val list = p.result as? List<*> ?: return
+                    p.result = list.filter {
+                        if (it is ActivityManager.RunningAppProcessInfo) {
+                            it.processName !in hidden && (it.pkgList?.none { x -> x in hidden } ?: true)
                         } else true
-                    }
-                    param.result = filtered.toMutableList()
+                    }.toMutableList()
                 }
             })
-        }
-
-        runCatching {
-            XposedBridge.hookAllMethods(
-                ActivityManager::class.java,
-                "getRunningAppProcesses",
-                object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        val list = param.result as? List<*> ?: return
-                        val filtered = list.filter { item ->
-                            if (item is ActivityManager.RunningAppProcessInfo) {
-                                item.processName !in hiddenPackages &&
-                                    (item.pkgList?.none { it in hiddenPackages } ?: true)
-                            } else true
-                        }
-                        param.result = filtered.toMutableList()
-                    }
-                }
-            )
         }
     }
 }

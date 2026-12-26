@@ -13,66 +13,47 @@ import io.github.phantomscope.xposed.core.PrefixTrie
 object MediaStoreHiderHook {
     private val inHook = ThreadLocal.withInitial { false }
 
-    fun install(
-        @Suppress("UNUSED_PARAMETER") classLoader: ClassLoader,
-        targetPkg: String,
-        pathTrie: PrefixTrie,
-        contextProvider: () -> Context?
-    ) {
+    fun install(@Suppress("UNUSED_PARAMETER") cl: ClassLoader, targetPkg: String, trie: PrefixTrie, ctx: () -> Context?) {
         runCatching {
             XposedBridge.hookAllMethods(ContentResolver::class.java, "query", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
+                override fun afterHookedMethod(p: MethodHookParam) {
                     if (inHook.get() == true) return
-                    val uri = param.args.getOrNull(0) as? Uri ?: return
-                    val authority = uri.authority ?: return
-                    if (authority != "media" && authority != "com.android.externalstorage.documents") return
-
-                    val cursor = param.result as? Cursor ?: return
+                    val uri = p.args.getOrNull(0) as? Uri ?: return
+                    val auth = uri.authority ?: return
+                    if (auth != "media" && auth != "com.android.externalstorage.documents") return
+                    val c = p.result as? Cursor ?: return
                     inHook.set(true)
                     try {
-                        val cols = cursor.columnNames
-                        val dataIdx = cursor.getColumnIndex("_data")
-                        val relIdx = cursor.getColumnIndex("relative_path")
-                        val docIdx = cursor.getColumnIndex("document_id")
-
-                        val matrix = MatrixCursor(cols)
-                        if (cursor.moveToFirst()) {
+                        val cols = c.columnNames
+                        val dIdx = c.getColumnIndex("_data")
+                        val rIdx = c.getColumnIndex("relative_path")
+                        val docIdx = c.getColumnIndex("document_id")
+                        val m = MatrixCursor(cols)
+                        if (c.moveToFirst()) {
                             do {
-                                val dataVal = if (dataIdx >= 0) cursor.getString(dataIdx) else null
-                                val relVal = if (relIdx >= 0) cursor.getString(relIdx) else null
-                                val docVal = if (docIdx >= 0) cursor.getString(docIdx) else null
-
-                                val shouldHide = (dataVal != null && pathTrie.matches(dataVal)) ||
-                                    (relVal != null && pathTrie.matches("/storage/emulated/0/$relVal")) ||
-                                    (docVal != null && pathTrie.matches(docVal))
-
-                                if (shouldHide) {
-                                    AuditLogger.reportFromHook(
-                                        contextProvider(),
-                                        targetPkg,
-                                        "MediaStore.query",
-                                        dataVal ?: docVal ?: relVal ?: uri.toString()
-                                    )
+                                val dv = if (dIdx >= 0) c.getString(dIdx) else null
+                                val rv = if (rIdx >= 0) c.getString(rIdx) else null
+                                val docv = if (docIdx >= 0) c.getString(docIdx) else null
+                                if ((dv != null && trie.matches(dv)) ||
+                                    (rv != null && trie.matches("/storage/emulated/0/$rv")) ||
+                                    (docv != null && trie.matches(docv))) {
+                                    AuditLogger.reportFromHook(ctx(), targetPkg, "MediaStore.query", dv ?: docv ?: rv ?: uri.toString())
                                     continue
                                 }
-
-                                val row = Array<Any?>(cols.size) { i ->
-                                    when (cursor.getType(i)) {
-                                        Cursor.FIELD_TYPE_INTEGER -> cursor.getLong(i)
-                                        Cursor.FIELD_TYPE_FLOAT -> cursor.getDouble(i)
-                                        Cursor.FIELD_TYPE_STRING -> cursor.getString(i)
-                                        Cursor.FIELD_TYPE_BLOB -> cursor.getBlob(i)
+                                m.addRow(Array<Any?>(cols.size) { i ->
+                                    when (c.getType(i)) {
+                                        Cursor.FIELD_TYPE_INTEGER -> c.getLong(i)
+                                        Cursor.FIELD_TYPE_FLOAT -> c.getDouble(i)
+                                        Cursor.FIELD_TYPE_STRING -> c.getString(i)
+                                        Cursor.FIELD_TYPE_BLOB -> c.getBlob(i)
                                         else -> null
                                     }
-                                }
-                                matrix.addRow(row)
-                            } while (cursor.moveToNext())
+                                })
+                            } while (c.moveToNext())
                         }
-                        cursor.close()
-                        param.result = matrix
-                    } finally {
-                        inHook.set(false)
-                    }
+                        c.close()
+                        p.result = m
+                    } finally { inHook.set(false) }
                 }
             })
         }
