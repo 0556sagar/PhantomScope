@@ -89,9 +89,7 @@ public:
         if (rule.empty()) return;
 
         if (rule.rfind("regex:", 0) == 0) {
-            try {
-                regexes.emplace_back(rule.substr(6));
-            } catch (...) {}
+            try { regexes.emplace_back(rule.substr(6)); } catch (...) {}
             return;
         }
         if (rule.rfind("*.", 0) == 0) {
@@ -138,9 +136,7 @@ public:
             auto it = curr->children.find(segs[i]);
             if (it == curr->children.end()) break;
             curr = it->second;
-            if (i == segs.size() - 1 && (curr->isExactEnd || curr->isRecursive)) {
-                return true;
-            }
+            if (i == segs.size() - 1 && (curr->isExactEnd || curr->isRecursive)) return true;
         }
 
         for (const auto& re : regexes) {
