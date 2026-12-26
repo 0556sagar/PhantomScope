@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.phantomscope.xposed"
         minSdk = 30
         targetSdk = 35
-        versionCode = 100
-        versionName = "1.0.0"
+        versionCode = 200
+        versionName = "2.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
