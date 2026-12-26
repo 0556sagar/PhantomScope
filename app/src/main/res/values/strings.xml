@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PhantomScope</string>
+    <string name="disguised_name">System Diagnostics</string>
+    <string name="xposed_description">Multi-layer root, app, file, and native syscall isolation engine (Java + C++ ShadowHook NDK)</string>
+</resources>
