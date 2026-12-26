@@ -18,21 +18,11 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.PhantomScope">
 
-        <!-- Xposed / LSPosed Metadata -->
-        <meta-data
-            android:name="xposedmodule"
-            android:value="true" />
-        <meta-data
-            android:name="xposeddescription"
-            android:value="@string/xposed_description" />
-        <meta-data
-            android:name="xposedminversion"
-            android:value="93" />
-        <meta-data
-            android:name="xposedscope"
-            android:resource="@array/xposed_scope" />
+        <meta-data android:name="xposedmodule" android:value="true" />
+        <meta-data android:name="xposeddescription" android:value="@string/xposed_description" />
+        <meta-data android:name="xposedminversion" android:value="93" />
+        <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
 
-        <!-- Primary Launcher Activity -->
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
@@ -43,7 +33,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Disguised Alias for App Stealth -->
         <activity-alias
             android:name=".DisguisedAlias"
             android:enabled="false"
@@ -58,7 +47,6 @@
             </intent-filter>
         </activity-alias>
 
-        <!-- Tertiary IPC Config & Audit ContentProvider -->
         <provider
             android:name=".provider.ConfigContentProvider"
             android:authorities="io.github.phantomscope.xposed.config"
@@ -66,5 +54,4 @@
             tools:ignore="ExportedContentProvider" />
 
     </application>
-
 </manifest>
