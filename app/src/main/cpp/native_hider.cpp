@@ -3,12 +3,14 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <cerrno>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <atomic>
 #include <string>
+#include <vector>
 #include <unordered_map>
 #include <mutex>
 #include <android/log.h>
@@ -19,6 +21,7 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 
 static NativePathTrie g_trie;
+static std::mutex g_trieMutex;
 static std::atomic<bool> g_hooksInstalled{false};
 static std::atomic<bool> g_hideProcMounts{false};
 static thread_local bool g_inHook = false;
@@ -30,7 +33,11 @@ static int (*orig_access)(const char*, int) = nullptr;
 static int (*orig_faccessat)(int, const char*, int, int) = nullptr;
 static int (*orig_stat)(const char*, struct stat*) = nullptr;
 static int (*orig_fstatat)(int, const char*, struct stat*, int) = nullptr;
+static int (*orig_stat64)(const char*, struct stat64*) = nullptr;
+static int (*orig_fstatat64)(int, const char*, struct stat64*, int) = nullptr;
 static int (*orig_lstat)(const char*, struct stat*) = nullptr;
+static int (*orig_lstat64)(const char*, struct stat64*) = nullptr;
+static int (*orig_statx)(int, const char*, int, unsigned int, void*) = nullptr;
 static int (*orig_open)(const char*, int, ...) = nullptr;
 static int (*orig_openat)(int, const char*, int, ...) = nullptr;
 static FILE* (*orig_fopen)(const char*, const char*) = nullptr;
@@ -38,26 +45,59 @@ static DIR* (*orig_opendir)(const char*) = nullptr;
 static struct dirent* (*orig_readdir)(DIR*) = nullptr;
 static struct dirent64* (*orig_readdir64)(DIR*) = nullptr;
 
+static std::string normalizePath(const std::string& raw) {
+    if (raw.empty()) return raw;
+    std::string p = raw;
+    while (p.size() > 1 && p.back() == '/') p.pop_back();
+
+    const char* prefixes[] = {
+        "/sdcard/",
+        "/mnt/sdcard/",
+        "/storage/self/primary/",
+        "/data/media/0/"
+    };
+    for (const char* prefix : prefixes) {
+        size_t len = strlen(prefix);
+        if (p.compare(0, len, prefix) == 0) {
+            return "/storage/emulated/0/" + p.substr(len);
+        }
+    }
+    if (p == "/sdcard" || p == "/mnt/sdcard" || p == "/storage/self/primary" || p == "/data/media/0") {
+        return "/storage/emulated/0";
+    }
+    return p;
+}
+
 static std::string resolveDirFdPath(int dirfd, const char* pathname) {
     if (!pathname) return "";
-    if (pathname[0] == '/') return std::string(pathname);
+    if (pathname[0] == '/') return normalizePath(std::string(pathname));
     if (dirfd == AT_FDCWD) {
         char cwd[PATH_MAX];
-        if (getcwd(cwd, sizeof(cwd)) != nullptr) return std::string(cwd) + "/" + pathname;
-        return std::string(pathname);
+        if (getcwd(cwd, sizeof(cwd)) != nullptr) {
+            return normalizePath(std::string(cwd) + "/" + pathname);
+        }
+        return normalizePath(std::string(pathname));
     }
     char linkPath[64], resolved[PATH_MAX];
     snprintf(linkPath, sizeof(linkPath), "/proc/self/fd/%d", dirfd);
     ssize_t len = readlink(linkPath, resolved, sizeof(resolved) - 1);
     if (len > 0) {
         resolved[len] = '\0';
-        return std::string(resolved) + "/" + pathname;
+        return normalizePath(std::string(resolved) + "/" + pathname);
     }
-    return std::string(pathname);
+    return normalizePath(std::string(pathname));
+}
+
+static bool shouldHidePathStr(const std::string& path) {
+    if (path.empty()) return false;
+    std::string norm = normalizePath(path);
+    std::lock_guard<std::mutex> lock(g_trieMutex);
+    return g_trie.matches(norm) || g_trie.matches(path);
 }
 
 static bool shouldHidePath(const char* path) {
-    return path && path[0] != '\0' && g_trie.matches(path);
+    if (!path || path[0] == '\0') return false;
+    return shouldHidePathStr(std::string(path));
 }
 
 static bool isProcMountsPath(const char* path) {
@@ -79,7 +119,7 @@ static int createFilteredMountsFd(const char* path) {
                     strstr(line, "ksu") != nullptr ||
                     strstr(line, "zygisk") != nullptr ||
                     strstr(line, "/data/adb") != nullptr ||
-                    g_trie.matches(line);
+                    shouldHidePath(line);
         if (!drop) write(pipefd[1], line, strlen(line));
     }
     fclose(src);
@@ -97,7 +137,7 @@ static int hook_faccessat(int dfd, const char* p, int m, int f) {
         g_inHook = true;
         std::string full = resolveDirFdPath(dfd, p);
         g_inHook = false;
-        if (g_trie.matches(full)) { errno = ENOENT; return -1; }
+        if (shouldHidePathStr(full)) { errno = ENOENT; return -1; }
     }
     return orig_faccessat(dfd, p, m, f);
 }
@@ -112,9 +152,24 @@ static int hook_fstatat(int dfd, const char* p, struct stat* s, int f) {
         g_inHook = true;
         std::string full = resolveDirFdPath(dfd, p);
         g_inHook = false;
-        if (g_trie.matches(full)) { errno = ENOENT; return -1; }
+        if (shouldHidePathStr(full)) { errno = ENOENT; return -1; }
     }
     return orig_fstatat(dfd, p, s, f);
+}
+
+static int hook_stat64(const char* p, struct stat64* s) {
+    if (!g_inHook && shouldHidePath(p)) { errno = ENOENT; return -1; }
+    return orig_stat64(p, s);
+}
+
+static int hook_fstatat64(int dfd, const char* p, struct stat64* s, int f) {
+    if (!g_inHook) {
+        g_inHook = true;
+        std::string full = resolveDirFdPath(dfd, p);
+        g_inHook = false;
+        if (shouldHidePathStr(full)) { errno = ENOENT; return -1; }
+    }
+    return orig_fstatat64(dfd, p, s, f);
 }
 
 static int hook_lstat(const char* p, struct stat* s) {
@@ -122,9 +177,24 @@ static int hook_lstat(const char* p, struct stat* s) {
     return orig_lstat(p, s);
 }
 
+static int hook_lstat64(const char* p, struct stat64* s) {
+    if (!g_inHook && shouldHidePath(p)) { errno = ENOENT; return -1; }
+    return orig_lstat64(p, s);
+}
+
+static int hook_statx(int dfd, const char* p, int flags, unsigned int mask, void* buf) {
+    if (!g_inHook) {
+        g_inHook = true;
+        std::string full = resolveDirFdPath(dfd, p);
+        g_inHook = false;
+        if (shouldHidePathStr(full)) { errno = ENOENT; return -1; }
+    }
+    return orig_statx(dfd, p, flags, mask, buf);
+}
+
 static int hook_open(const char* p, int flags, ...) {
     mode_t mode = 0;
-    if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = va_arg(ap, mode_t); va_end(ap); }
+    if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = (mode_t)va_arg(ap, int); va_end(ap); }
     if (!g_inHook) {
         if (shouldHidePath(p)) { errno = ENOENT; return -1; }
         if (g_hideProcMounts.load() && isProcMountsPath(p)) {
@@ -137,12 +207,12 @@ static int hook_open(const char* p, int flags, ...) {
 
 static int hook_openat(int dfd, const char* p, int flags, ...) {
     mode_t mode = 0;
-    if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = va_arg(ap, mode_t); va_end(ap); }
+    if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = (mode_t)va_arg(ap, int); va_end(ap); }
     if (!g_inHook) {
         g_inHook = true;
         std::string full = resolveDirFdPath(dfd, p);
         g_inHook = false;
-        if (g_trie.matches(full)) { errno = ENOENT; return -1; }
+        if (shouldHidePathStr(full)) { errno = ENOENT; return -1; }
         if (g_hideProcMounts.load() && isProcMountsPath(full.c_str())) {
             int fd = createFilteredMountsFd(full.c_str());
             if (fd >= 0) return fd;
@@ -165,17 +235,24 @@ static FILE* hook_fopen(const char* p, const char* mode) {
 static DIR* hook_opendir(const char* name) {
     if (!g_inHook && shouldHidePath(name)) { errno = ENOENT; return nullptr; }
     DIR* dir = orig_opendir(name);
-    if (dir && name) { std::lock_guard<std::mutex> lock(g_dirMapMutex); g_dirPaths[dir] = std::string(name); }
+    if (dir && name) {
+        std::lock_guard<std::mutex> lock(g_dirMapMutex);
+        g_dirPaths[dir] = normalizePath(std::string(name));
+    }
     return dir;
 }
 
 static struct dirent* hook_readdir(DIR* dirp) {
     std::string base;
-    { std::lock_guard<std::mutex> lock(g_dirMapMutex); auto it = g_dirPaths.find(dirp); if (it != g_dirPaths.end()) base = it->second; }
+    {
+        std::lock_guard<std::mutex> lock(g_dirMapMutex);
+        auto it = g_dirPaths.find(dirp);
+        if (it != g_dirPaths.end()) base = it->second;
+    }
     struct dirent* e;
     while ((e = orig_readdir(dirp)) != nullptr) {
         if (!base.empty() && strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0) {
-            if (g_trie.matches(base + "/" + e->d_name)) continue;
+            if (shouldHidePathStr(base + "/" + e->d_name)) continue;
         }
         return e;
     }
@@ -184,75 +261,27 @@ static struct dirent* hook_readdir(DIR* dirp) {
 
 static struct dirent64* hook_readdir64(DIR* dirp) {
     std::string base;
-    { std::lock_guard<std::mutex> lock(g_dirMapMutex); auto it = g_dirPaths.find(dirp); if (it != g_dirPaths.end()) base = it->second; }
+    {
+        std::lock_guard<std::mutex> lock(g_dirMapMutex);
+        auto it = g_dirPaths.find(dirp);
+        if (it != g_dirPaths.end()) base = it->second;
+    }
     struct dirent64* e;
     while ((e = orig_readdir64(dirp)) != nullptr) {
         if (!base.empty() && strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0) {
-            if (g_trie.matches(base + "/" + e->d_name)) continue;
+            if (shouldHidePathStr(base + "/" + e->d_name)) continue;
         }
         return e;
     }
     return nullptr;
 }
 
-extern "C" JNIEXPORT jboolean JNICALL
-Java_io_github_phantomscope_xposed_native_NativeBridge_initHooks(JNIEnv*, jobject) {
-    if (g_hooksInstalled.load()) return JNI_TRUE;
-    if (shadowhook_init(SHADOWHOOK_MODE_UNIQUE, false) != 0) return JNI_FALSE;
-    shadowhook_hook_sym_name("libc.so", "access", (void*)hook_access, (void**)&orig_access);
-    shadowhook_hook_sym_name("libc.so", "faccessat", (void*)hook_faccessat, (void**)&orig_faccessat);
-    shadowhook_hook_sym_name("libc.so", "stat", (void*)hook_stat, (void**)&orig_stat);
-    shadowhook_hook_sym_name("libc.so", "fstatat", (void*)hook_fstatat, (void**)&orig_fstatat);
-    shadowhook_hook_sym_name("libc.so", "lstat", (void*)hook_lstat, (void**)&orig_lstat);
-    shadowhook_hook_sym_name("libc.so", "open", (void*)hook_open, (void**)&orig_open);
-    shadowhook_hook_sym_name("libc.so", "openat", (void*)hook_openat, (void**)&orig_openat);
-    shadowhook_hook_sym_name("libc.so", "fopen", (void*)hook_fopen, (void**)&orig_fopen);
-    shadowhook_hook_sym_name("libc.so", "opendir", (void*)hook_opendir, (void**)&orig_opendir);
-    shadowhook_hook_sym_name("libc.so", "readdir", (void*)hook_readdir, (void**)&orig_readdir);
-    shadowhook_hook_sym_name("libc.so", "readdir64", (void*)hook_readdir64, (void**)&orig_readdir64);
-    g_hooksInstalled.store(true);
-    LOGI("ShadowHook libc hooks installed");
-    return JNI_TRUE;
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_phantomscope_xposed_native_NativeBridge_updateRules(
-    JNIEnv* env, jobject, jobjectArray rules, jboolean hideMounts
-) {
-    g_trie.clear();
-    g_hideProcMounts.store(hideMounts);
-    if (!rules) return;
-    jsize len = env->GetArrayLength(rules);
-    for (jsize i = 0; i < len; ++i) {
-        auto jstr = (jstring)env->GetObjectArrayElement(rules, i);
-        const char* chars = env->GetStringUTFChars(jstr, nullptr);
-        if (chars) { g_trie.insert(std::string(chars)); env->ReleaseStringUTFChars(jstr, chars); }
-        env->DeleteLocalRef(jstr);
+static void hookSym(const char* sym, void* newFunc, void** origFunc) {
+    void* stub = shadowhook_hook_sym_name("libc.so", sym, newFunc, origFunc);
+    if (!stub) {
+        LOGI("Hook skipped/failed for symbol: %s (errno=%d)", sym, shadowhook_get_errno());
     }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_io_github_phantomscope_xposed_native_NativeBridge_probeAccess(JNIEnv* env, jobject, jstring path) {
-    const char* p = env->GetStringUTFChars(path, nullptr);
-    int res = access(p, F_OK);
-    env->ReleaseStringUTFChars(path, p);
-    return (res == 0) ? JNI_TRUE : JNI_FALSE;
-}
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_io_github_phantomscope_xposed_native_NativeBridge_probeStat(JNIEnv* env, jobject, jstring path) {
-    const char* p = env->GetStringUTFChars(path, nullptr);
-    struct stat st{};
-    int res = stat(p, &st);
-    env->ReleaseStringUTFChars(path, p);
-    return (res == 0) ? JNI_TRUE : JNI_FALSE;
-}
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_io_github_phantomscope_xposed_native_NativeBridge_probeOpenDir(JNIEnv* env, jobject, jstring path) {
-    const char* p = env->GetStringUTFChars(path, nullptr);
-    DIR* d = opendir(p);
-    if (d) closedir(d);
-    env->ReleaseStringUTFChars(path, p);
-    return (d != nullptr) ? JNI_TRUE : JNI_FALSE;
-}
+Java_io_github_phantomscope_xposed_native_NativeBridge_initHooks(JNIEnv*, jobject) {
