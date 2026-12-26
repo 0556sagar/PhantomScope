@@ -1,4 +1,0 @@
--keep class io.github.phantomscope.xposed.xposed.** { *; }
--keep class io.github.phantomscope.xposed.core.ModuleStatus { *; }
--keep class io.github.phantomscope.xposed.native.NativeBridge { *; }
--keepattributes *Annotation*
