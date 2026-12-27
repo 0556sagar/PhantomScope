@@ -1,6 +1,9 @@
 package io.github.phantomscope.xposed.ui.screens
 
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -11,9 +14,9 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.google.accompanist.drawablepainter.rememberDrawablePainter
 import io.github.phantomscope.xposed.core.PhantomConfig
 import io.github.phantomscope.xposed.core.TargetAppProfile
 import kotlinx.coroutines.Dispatchers
@@ -21,53 +24,51 @@ import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TargetAppsScreen(config: PhantomConfig, onUpdateConfig: (PhantomConfig) -> Unit) {
+fun TargetAppsScreen(
+    config: PhantomConfig,
+    onUpdateConfig: (PhantomConfig) -> Unit
+) {
     val context = LocalContext.current
-    var query by remember { mutableStateOf("") }
-    var showTargetedOnly by remember { mutableStateOf(false) }
-    var apps by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    LaunchedEffect(config.targetProfiles) {
-        apps = withContext(Dispatchers.IO) {
+    var searchQuery by remember { mutableStateOf("") }
+    var showSystemApps by remember { mutableStateOf(false) }
+
+    val apps by produceState(initialValue = emptyList<Triple<String, String, Boolean>>(), showSystemApps) {
+        value = withContext(Dispatchers.IO) {
             val pm = context.packageManager
-            val flags = PackageManager.GET_META_DATA or
-                PackageManager.MATCH_UNINSTALLED_PACKAGES
-            pm.getInstalledApplications(flags)
-                .filter { it.packageName != context.packageName }
-                .map { it.packageName to (pm.getApplicationLabel(it)?.toString() ?: it.packageName) }
+            pm.getInstalledApplications(PackageManager.GET_META_DATA)
+                .mapNotNull { info ->
+                    val isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                    if (!showSystemApps && isSystem) return@mapNotNull null
+                    val label = info.loadLabel(pm).toString()
+                    Triple(info.packageName, label, isSystem)
+                }
                 .sortedBy { it.second.lowercase() }
         }
-        config.targetProfiles.keys.forEach { pkg ->
-            if (apps.none { it.first == pkg }) {
-                apps = apps + (pkg to pkg)
-            }
+    }
+
+    val filtered = remember(apps, searchQuery) {
+        if (searchQuery.isBlank()) apps
+        else apps.filter {
+            it.second.contains(searchQuery, ignoreCase = true) ||
+                it.first.contains(searchQuery, ignoreCase = true)
         }
     }
-    val filtered = remember(apps, query, showTargetedOnly, config) {
-        apps.filter { (pkg, label) ->
-            (!showTargetedOnly || pkg in config.targetProfiles) &&
-            (query.isBlank() || label.contains(query, true) || pkg.contains(query, true))
-        }
-    }
+
     Column(Modifier.fillMaxSize()) {
         OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
-            placeholder = { Text("Search apps...") },
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            label = { Text("Search apps...") },
             leadingIcon = { Icon(Icons.Default.Search, null) },
-            singleLine = true
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
         )
-        Row(Modifier.padding(horizontal = 12.dp)) {
-            FilterChip(
-                selected = showTargetedOnly,
-                onClick = { showTargetedOnly = !showTargetedOnly },
-                label = {
-                    Text("Targeted (${config.targetProfiles.size})")
-                }
-            )
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Show system apps", style = MaterialTheme.typography.bodyMedium)
+            Switch(checked = showSystemApps, onCheckedChange = { showSystemApps = it })
         }
         LazyColumn(Modifier.fillMaxSize()) {
-            items(filtered, key = { it.first }) { (pkg, label) ->
+            items(filtered, key = { it.first }) { (pkg, label, _) ->
                 val cfg = config.targetProfiles[pkg]
                 val enabled = cfg?.enabled == true
                 val icon = remember(pkg) {
@@ -78,7 +79,18 @@ fun TargetAppsScreen(config: PhantomConfig, onUpdateConfig: (PhantomConfig) -> U
                     supportingContent = { Text(pkg) },
                     leadingContent = {
                         if (icon != null) {
-                            Image(rememberDrawablePainter(icon), null, Modifier.size(40.dp))
+                            val bmp = remember(icon) {
+                                Bitmap.createBitmap(
+                                    icon.intrinsicWidth.coerceAtLeast(1),
+                                    icon.intrinsicHeight.coerceAtLeast(1),
+                                    Bitmap.Config.ARGB_8888
+                                ).also {
+                                    val canvas = Canvas(it)
+                                    icon.setBounds(0, 0, canvas.width, canvas.height)
+                                    icon.draw(canvas)
+                                }.asImageBitmap()
+                            }
+                            Image(bmp, null, Modifier.size(40.dp))
                         }
                     },
                     trailingContent = {
