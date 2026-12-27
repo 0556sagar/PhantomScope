@@ -14,12 +14,41 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.topjohnwu.superuser.Shell
 import com.topjohnwu.superuser.io.SuFile
 import io.github.phantomscope.xposed.core.PhantomConfig
 import io.github.phantomscope.xposed.core.Presets
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+/** True if [path] is itself a configured hide-rule, or sits under a folder
+ *  that is (handles plain prefixes as well as explicit "/*" recursive rules). */
+private fun isRuleHidden(path: String, rules: Set<String>): Boolean {
+    if (path in rules) return true
+    return rules.any { r ->
+        val base = r.removeSuffix("/*")
+        base.isNotBlank() && (path == base || path.startsWith("$base/"))
+    }
+}
+
+/** Fallback for SELinux-restricted dirs (e.g. /data/local/tmp) where SuFile
+ *  and java.io.File can both silently return null/empty even with root. */
+private fun listViaRootShell(path: String): List<Triple<String, Boolean, Boolean>> {
+    val escaped = path.replace("'", "'\\''")
+    val result = runCatching { Shell.cmd("ls -la '$escaped'").exec() }.getOrNull() ?: return emptyList()
+    if (!result.isSuccess) return emptyList()
+    return result.out.mapNotNull { line ->
+        if (line.isBlank() || line.startsWith("total ")) return@mapNotNull null
+        val parts = line.trim().split(Regex("\\s+"), limit = 9)
+        if (parts.size < 9) return@mapNotNull null
+        val name = parts[8].substringBefore(" -> ") // strip symlink target
+        if (name == "." || name == "..") return@mapNotNull null
+        val isDir = line.startsWith("d")
+        val dotHidden = name.startsWith(".")
+        Triple(if (path == "/") "/$name" else "$path/$name", isDir, dotHidden)
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -109,24 +138,30 @@ private fun HiddenFilesTab(config: PhantomConfig, onUpdateConfig: (PhantomConfig
     var currentPath by remember { mutableStateOf("/") }
     var customPath by remember { mutableStateOf("") }
     var entries by remember { mutableStateOf<List<Triple<String, Boolean, Boolean>>>(emptyList()) }
+    var listError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(currentPath) {
-        entries = withContext(Dispatchers.IO) {
+        val (loaded, err) = withContext(Dispatchers.IO) {
             runCatching {
                 val map = linkedMapOf<String, Pair<Boolean, Boolean>>()
                 SuFile.open(currentPath).listFiles()?.forEach { f ->
-                    val hidden = f.name.startsWith(".") || f.isHidden
-                    map[f.path] = f.isDirectory to hidden
+                    map[f.path] = f.isDirectory to (f.name.startsWith(".") || f.isHidden)
                 }
                 if (map.isEmpty()) {
                     File(currentPath).listFiles()?.forEach { f ->
-                        val hidden = f.name.startsWith(".") || f.isHidden
-                        map[f.path] = f.isDirectory to hidden
+                        map[f.path] = f.isDirectory to (f.name.startsWith(".") || f.isHidden)
                     }
                 }
-                map.entries.map { Triple(it.key, it.value.first, it.value.second) }
+                if (map.isEmpty()) {
+                    // SELinux can block both SuFile and java.io.File for paths like
+                    // /data/local/tmp even with root granted; shell `ls` still works.
+                    listViaRootShell(currentPath).forEach { (p, isDir, dotHidden) -> map[p] = isDir to dotHidden }
+                }
+                val list = map.entries.map { Triple(it.key, it.value.first, it.value.second) }
                     .sortedWith(compareByDescending<Triple<String, Boolean, Boolean>> { it.second }.thenBy { it.first.lowercase() })
-            }.getOrDefault(emptyList())
+                list to if (list.isEmpty() && !Shell.getShell().isRoot) "Root not granted — can't list this folder" else null
+            }.getOrElse { emptyList<Triple<String, Boolean, Boolean>>() to "Couldn't list: ${it.message}" }
         }
+        entries = loaded; listError = err
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -141,12 +176,32 @@ private fun HiddenFilesTab(config: PhantomConfig, onUpdateConfig: (PhantomConfig
             if (currentPath != "/") IconButton({ currentPath = currentPath.substringBeforeLast('/').ifEmpty { "/" } }) { Icon(Icons.Default.ArrowUpward, null) }
             Text(currentPath, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
         }
+        if (listError != null) {
+            Text(listError!!, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        if (entries.isNotEmpty()) {
+            val allSelected = entries.all { it.first in config.globalHiddenPaths }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(allSelected, { checkAll ->
+                    val paths = entries.map { it.first }.toSet()
+                    val next = if (checkAll) config.globalHiddenPaths + paths else config.globalHiddenPaths - paths
+                    onUpdateConfig(config.copy(globalHiddenPaths = next))
+                })
+                Text("Select all in this folder (files + folders)", style = MaterialTheme.typography.labelMedium)
+            }
+        }
         LazyColumn(Modifier.fillMaxSize()) {
-            items(entries, key = { it.first }) { (path, isDir, isHidden) ->
+            items(entries, key = { it.first }) { (path, isDir, dotHidden) ->
+                val ruleHidden = isRuleHidden(path, config.globalHiddenPaths)
                 val checked = path in config.globalHiddenPaths
                 val name = path.substringAfterLast('/').ifEmpty { path }
+                val label = buildString {
+                    append(name)
+                    if (ruleHidden) append(if (checked) "  🚫 Hidden (rule)" else "  🚫 Hidden (parent rule)")
+                    else if (dotHidden) append("  (dotfile)")
+                }
                 ListItem(
-                    headlineContent = { Text(if (isHidden) "$name (hidden)" else name) },
+                    headlineContent = { Text(label) },
                     leadingContent = { Icon(if (isDir) Icons.Default.Folder else Icons.Default.InsertDriveFile, null) },
                     trailingContent = { Checkbox(checked, {
                         val next = if (it) config.globalHiddenPaths + path else config.globalHiddenPaths - path
