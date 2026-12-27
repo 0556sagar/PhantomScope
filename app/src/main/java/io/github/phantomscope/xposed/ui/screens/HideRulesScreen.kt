@@ -23,7 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** True if [path] is itself a configured hide-rule, or sits under a folder
- *  that is (handles plain prefixes as well as explicit "/*" recursive rules). */
+ *  that is (handles plain prefixes as well as explicit recursive-wildcard rules). */
 private fun isRuleHidden(path: String, rules: Set<String>): Boolean {
     if (path in rules) return true
     return rules.any { r ->
