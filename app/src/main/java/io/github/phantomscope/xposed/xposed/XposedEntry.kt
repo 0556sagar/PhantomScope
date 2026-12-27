@@ -27,6 +27,10 @@ class XposedEntry : IXposedHookLoadPackage {
                     XC_MethodReplacement.returnConstant(true)
                 )
             }
+            // Never install file/package hiding hooks against our own app —
+            // doing so hid rule-matched paths from the in-app file browser
+            // and from Self-Test, instead of letting us manage/verify them.
+            return
         }
 
         val config = ConfigManager.loadForHook(null)
