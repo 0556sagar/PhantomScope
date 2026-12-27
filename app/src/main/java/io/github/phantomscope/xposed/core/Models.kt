@@ -19,6 +19,7 @@ data class PhantomConfig(
     val hideBuildTags: Boolean = true,
     val globalHiddenPackages: Set<String> = emptySet(),
     val globalHiddenPaths: Set<String> = emptySet(),
+    val globalHiddenProps: Map<String, String> = emptyMap(),
     val targetProfiles: Map<String, TargetAppProfile> = emptyMap()
 ) {
     fun resolveHiddenPackages(targetPkg: String): Set<String> {
@@ -47,20 +48,26 @@ object Presets {
         "com.topjohnwu.magisk",
         "me.weishu.kernelsu",
         "me.bmax.apatch",
-        "org.lsposed.manager",
-        "bin.mt.plus",
-        "com.termux",
-        "rikka.shizuku"
+        "eu.chainfire.supersu",
+        "com.koushikdutta.superuser",
+        "com.noshufou.android.su"
     )
     val COMMON_ROOT_FOLDERS = setOf(
-        "/storage/emulated/0/TWRP",
-        "/storage/emulated/0/Fox",
-        "/storage/emulated/0/Magisk",
-        "/data/adb"
+        "/data/adb/magisk",
+        "/data/adb/ksu",
+        "/data/adb/ap",
+        "/data/local/tmp/frida-server"
     )
-    val INSTALLER_ARCHIVES = setOf("*.apk", "*.apks", "*.xapk", "*.zip")
+    val INSTALLER_ARCHIVES = setOf(
+        "com.google.android.packageinstaller",
+        "com.android.packageinstaller"
+    )
     val SU_BINARIES = setOf(
-        "/system/bin/su", "/system/xbin/su", "/sbin/su",
-        "/system/bin/.ext/su", "/data/local/su", "/data/local/bin/su"
+        "/system/bin/su",
+        "/system/xbin/su",
+        "/sbin/su",
+        "/vendor/bin/su",
+        "/su/bin/su"
     )
+    val COMMON_ROOT_PATHS = COMMON_ROOT_FOLDERS + SU_BINARIES
 }
