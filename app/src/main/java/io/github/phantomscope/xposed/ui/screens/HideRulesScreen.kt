@@ -2,10 +2,8 @@ package io.github.phantomscope.xposed.ui.screens
 
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -14,11 +12,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.topjohnwu.superuser.io.SuFile
-import io.github.phantomscope.xposed.core.PathNormalizer
 import io.github.phantomscope.xposed.core.PhantomConfig
 import io.github.phantomscope.xposed.core.Presets
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -26,95 +25,80 @@ import kotlinx.coroutines.withContext
 @Composable
 fun HideRulesScreen(config: PhantomConfig, onUpdateConfig: (PhantomConfig) -> Unit) {
     var tab by remember { mutableIntStateOf(0) }
-    var showAdd by remember { mutableStateOf(false) }
-
-    Scaffold(
-        topBar = {
-            Column {
-                TopAppBar(title = { Text("Hide Rules") })
-                TabRow(selectedTabIndex = tab) {
-                    Tab(tab == 0, { tab = 0 }, text = { Text("Hidden Apps") })
-                    Tab(tab == 1, { tab = 1 }, text = { Text("Files & Folders") })
-                }
+    val tabs = listOf("Apps", "Files", "Props", "Presets")
+    Scaffold(topBar = { TopAppBar(title = { Text("Hide Rules") }) }) { pad ->
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            TabRow(selectedTabIndex = tab) {
+                tabs.forEachIndexed { i, t -> Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) }) }
             }
-        },
-        floatingActionButton = {
-            if (tab == 1) FloatingActionButton(onClick = { showAdd = true }) { Icon(Icons.Default.Add, "Add Rule") }
+            when (tab) {
+                0 -> HiddenAppsTab(config, onUpdateConfig)
+                1 -> HiddenFilesTab(config, onUpdateConfig)
+                2 -> HiddenPropsTab(config, onUpdateConfig)
+                3 -> PresetsTab(config, onUpdateConfig)
+            }
         }
-    ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
-            if (tab == 0) HiddenAppsTab(config, onUpdateConfig) else HiddenFilesTab(config, onUpdateConfig)
-        }
-    }
-
-    if (showAdd) {
-        var rule by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showAdd = false },
-            title = { Text("Add Custom Path / Pattern") },
-            text = { OutlinedTextField(rule, { rule = it }, label = { Text("/path/*, *.apk, or regex:...") }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (rule.isNotBlank()) onUpdateConfig(config.copy(globalHiddenPaths = config.globalHiddenPaths + rule.trim()))
-                    showAdd = false
-                }) { Text("Add") }
-            },
-            dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Cancel") } }
-        )
     }
 }
 
 @Composable
 private fun HiddenAppsTab(config: PhantomConfig, onUpdateConfig: (PhantomConfig) -> Unit) {
     val context = LocalContext.current
-    var apps by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    var search by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
     var filter by remember { mutableIntStateOf(0) }
+    var apps by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var sysSet by remember { mutableStateOf<Set<String>>(emptySet()) }
-
-    LaunchedEffect(Unit) {
+    LaunchedEffect(config.globalHiddenPackages) {
         val loaded = withContext(Dispatchers.IO) {
             val pm = context.packageManager
             val s = mutableSetOf<String>()
-            val list = pm.getInstalledApplications(PackageManager.GET_META_DATA).map {
+            val flags = PackageManager.GET_META_DATA or
+                PackageManager.MATCH_DISABLED_COMPONENTS or
+                PackageManager.MATCH_UNINSTALLED_PACKAGES
+            val installedMap = mutableMapOf<String, String>()
+            pm.getInstalledApplications(flags).forEach {
                 if ((it.flags and ApplicationInfo.FLAG_SYSTEM) != 0) s.add(it.packageName)
-                pm.getApplicationLabel(it).toString() to it.packageName
-            }.sortedBy { it.first.lowercase() }
+                installedMap[it.packageName] = pm.getApplicationLabel(it).toString()
+            }
+            config.globalHiddenPackages.forEach { pkg ->
+                if (pkg !in installedMap) {
+                    installedMap[pkg] = pkg
+                }
+            }
+            val list = installedMap.entries.map { it.value to it.key }.sortedBy { it.first.lowercase() }
             list to s
         }
         apps = loaded.first; sysSet = loaded.second
     }
-
-    val filtered = apps.filter { (l, p) ->
-        (search.isBlank() || l.contains(search, true) || p.contains(search, true)) &&
-        when (filter) {
-            1 -> p in Presets.COMMON_ROOT_APPS
-            2 -> p !in sysSet
-            3 -> p in sysSet
-            else -> true
+    val filtered = remember(apps, query, filter, sysSet, config.globalHiddenPackages) {
+        apps.filter { (l, p) ->
+            (query.isBlank() || l.contains(query, true) || p.contains(query, true)) && when (filter) {
+                1 -> p in Presets.COMMON_ROOT_APPS
+                2 -> p !in sysSet
+                3 -> p in sysSet
+                4 -> p in config.globalHiddenPackages
+                else -> true
+            }
         }
     }
-
     Column(Modifier.fillMaxSize()) {
-        OutlinedTextField(search, { search = it }, label = { Text("Filter packages...") }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), singleLine = true)
-        LazyRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("All", "Root", "User", "System").forEachIndexed { idx, t -> item { AssistChip({ filter = idx }, { Text(t) }) } }
-            item { TextButton({ onUpdateConfig(config.copy(globalHiddenPackages = emptySet())) }) { Text("Clear") } }
+        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            placeholder = { Text("Search apps...") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
+        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("All", "Root", "User", "System", "Hidden").forEachIndexed { i, t ->
+                FilterChip(selected = filter == i, onClick = { filter = i }, label = { Text(t) })
+            }
         }
         LazyColumn(Modifier.fillMaxSize()) {
             items(filtered, key = { it.second }) { (label, pkg) ->
                 val checked = pkg in config.globalHiddenPackages
-                Row(
-                    Modifier.fillMaxWidth().clickable {
-                        onUpdateConfig(config.copy(globalHiddenPackages = if (checked) config.globalHiddenPackages - pkg else config.globalHiddenPackages + pkg))
-                    }.padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Checkbox(checked, {
-                        onUpdateConfig(config.copy(globalHiddenPackages = if (it) config.globalHiddenPackages + pkg else config.globalHiddenPackages - pkg))
-                    })
-                    Column { Text(label, style = MaterialTheme.typography.bodyLarge); Text(pkg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                }
+                ListItem(
+                    headlineContent = { Text(label) }, supportingContent = { Text(pkg) },
+                    trailingContent = { Checkbox(checked, {
+                        val next = if (it) config.globalHiddenPackages + pkg else config.globalHiddenPackages - pkg
+                        onUpdateConfig(config.copy(globalHiddenPackages = next))
+                    }) }
+                )
             }
         }
     }
@@ -122,45 +106,98 @@ private fun HiddenAppsTab(config: PhantomConfig, onUpdateConfig: (PhantomConfig)
 
 @Composable
 private fun HiddenFilesTab(config: PhantomConfig, onUpdateConfig: (PhantomConfig) -> Unit) {
-    var currentPath by remember { mutableStateOf("/storage/emulated/0") }
-    var entries by remember { mutableStateOf<List<Pair<String, Boolean>>>(emptyList()) }
-
+    var currentPath by remember { mutableStateOf("/") }
+    var customPath by remember { mutableStateOf("") }
+    var entries by remember { mutableStateOf<List<Triple<String, Boolean, Boolean>>>(emptyList()) }
     LaunchedEffect(currentPath) {
         entries = withContext(Dispatchers.IO) {
             runCatching {
-                SuFile.open(currentPath).listFiles()
-                    ?.map { it.path to it.isDirectory }
-                    ?.sortedWith(compareByDescending<Pair<String, Boolean>> { it.second }.thenBy { it.first.lowercase() })
-                    ?: emptyList()
+                val map = linkedMapOf<String, Pair<Boolean, Boolean>>()
+                SuFile.open(currentPath).listFiles()?.forEach { f ->
+                    val hidden = f.name.startsWith(".") || f.isHidden
+                    map[f.path] = f.isDirectory to hidden
+                }
+                if (map.isEmpty()) {
+                    File(currentPath).listFiles()?.forEach { f ->
+                        val hidden = f.name.startsWith(".") || f.isHidden
+                        map[f.path] = f.isDirectory to hidden
+                    }
+                }
+                map.entries.map { Triple(it.key, it.value.first, it.value.second) }
+                    .sortedWith(compareByDescending<Triple<String, Boolean, Boolean>> { it.second }.thenBy { it.first.lowercase() })
             }.getOrDefault(emptyList())
         }
     }
-
     Column(Modifier.fillMaxSize()) {
-        LazyRow(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(listOf("/storage/emulated/0", "/storage/emulated/0/Download", "/data/adb", "/")) { p ->
-                AssistChip({ currentPath = p }, { Text(p) })
-            }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(customPath, { customPath = it }, Modifier.weight(1f), placeholder = { Text("/data/local/tmp/...") }, singleLine = true)
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = { if (customPath.isNotBlank()) { onUpdateConfig(config.copy(globalHiddenPaths = config.globalHiddenPaths + customPath.trim())); customPath = "" } }) { Text("Add") }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ currentPath = java.io.File(currentPath).parent ?: "/" }) { Icon(Icons.Default.ArrowUpward, "Up") }
-            Text(currentPath, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+        if (config.globalHiddenPaths.isNotEmpty()) {
+            Text("Configured (${config.globalHiddenPaths.size})", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium)
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (currentPath != "/") IconButton({ currentPath = currentPath.substringBeforeLast('/').ifEmpty { "/" } }) { Icon(Icons.Default.ArrowUpward, null) }
+            Text(currentPath, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
         }
         LazyColumn(Modifier.fillMaxSize()) {
-            items(entries, key = { it.first }) { (path, isDir) ->
-                val norm = PathNormalizer.normalize(path)
-                val hidden = norm in config.globalHiddenPaths
-                Row(
-                    Modifier.fillMaxWidth().clickable { if (isDir) currentPath = path }.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(if (isDir) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, Modifier.padding(end = 12.dp))
-                    Text(path.substringAfterLast('/'), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                    IconButton({
-                        onUpdateConfig(config.copy(globalHiddenPaths = if (hidden) config.globalHiddenPaths - norm else config.globalHiddenPaths + norm))
-                    }) {
-                        Icon(if (hidden) Icons.Default.VisibilityOff else Icons.Default.Visibility, "Toggle Hide", tint = if (hidden) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+            items(entries, key = { it.first }) { (path, isDir, isHidden) ->
+                val checked = path in config.globalHiddenPaths
+                val name = path.substringAfterLast('/').ifEmpty { path }
+                ListItem(
+                    headlineContent = { Text(if (isHidden) "$name (hidden)" else name) },
+                    leadingContent = { Icon(if (isDir) Icons.Default.Folder else Icons.Default.InsertDriveFile, null) },
+                    trailingContent = { Checkbox(checked, {
+                        val next = if (it) config.globalHiddenPaths + path else config.globalHiddenPaths - path
+                        onUpdateConfig(config.copy(globalHiddenPaths = next))
+                    }) },
+                    supportingContent = { if (isDir) TextButton({ currentPath = path }) { Text("Open") } }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HiddenPropsTab(config: PhantomConfig, onUpdateConfig: (PhantomConfig) -> Unit) {
+    var k by remember { mutableStateOf("") }
+    var v by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(k, { k = it }, Modifier.weight(1f), label = { Text("Property") }, singleLine = true)
+            OutlinedTextField(v, { v = it }, Modifier.weight(1f), label = { Text("Spoofed Value") }, singleLine = true)
+        }
+        Button(onClick = {
+            if (k.isNotBlank()) { onUpdateConfig(config.copy(globalHiddenProps = config.globalHiddenProps + (k.trim() to v.trim()))); k = ""; v = "" }
+        }, Modifier.padding(vertical = 8.dp)) { Text("Add / Update") }
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(config.globalHiddenProps.entries.toList(), key = { it.key }) { (prop, value) ->
+                ListItem(headlineContent = { Text(prop, fontFamily = FontFamily.Monospace) }, supportingContent = { Text(value) },
+                    trailingContent = { IconButton({ onUpdateConfig(config.copy(globalHiddenProps = config.globalHiddenProps - prop)) }) { Icon(Icons.Default.Delete, null) } })
+            }
+        }
+    }
+}
+
+@Composable
+private fun PresetsTab(config: PhantomConfig, onUpdateConfig: (PhantomConfig) -> Unit) {
+    LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Common Root & Magisk Apps", style = MaterialTheme.typography.titleMedium)
+                    Text("${Presets.COMMON_ROOT_APPS.size} packages", style = MaterialTheme.typography.bodySmall)
+                    Button(onClick = { onUpdateConfig(config.copy(globalHiddenPackages = config.globalHiddenPackages + Presets.COMMON_ROOT_APPS)) }, Modifier.padding(top = 8.dp)) { Text("Apply Preset") }
+                }
+            }
+        }
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Common Root Paths", style = MaterialTheme.typography.titleMedium)
+                    Text("${Presets.COMMON_ROOT_PATHS.size} paths", style = MaterialTheme.typography.bodySmall)
+                    Button(onClick = { onUpdateConfig(config.copy(globalHiddenPaths = config.globalHiddenPaths + Presets.COMMON_ROOT_PATHS)) }, Modifier.padding(top = 8.dp)) { Text("Apply Preset") }
                 }
             }
         }
